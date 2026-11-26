@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+sync-claude-state — Dynamic multi-account state & history synchronizer for Claude Code.
+
+Discovers all registered accounts from ~/.claude-failover.json and filesystem,
+then merges shared metadata (projects, mcpServers, skillUsage, githubRepoPaths)
+and ensures shared resources (channels, plugins, skills) are connected across all accounts.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+def load_json(path):
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+def save_json(path, data):
+    try:
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp_path, path)
+    except Exception:
+        pass
+
+def discover_configs():
+    home = os.path.expanduser("~")
+    configs = {}
+
+    # Master config
+    master_path = os.path.join(home, ".claude.json")
+    if os.path.exists(master_path):
+        configs["master"] = master_path
+
+    # Read from ~/.claude-failover.json or ~/.autocode.json
+    for cfg_name in [".autocode.json", ".claude-failover.json"]:
+        failover_cfg = os.path.join(home, cfg_name)
+        if os.path.exists(failover_cfg):
+            try:
+                with open(failover_cfg, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                for acct, info in data.get("accounts", {}).items():
+                    cdir = info.get("config_dir", "")
+                    if cdir:
+                        cdir = cdir.replace("$HOME", home)
+                        cfg_file = os.path.join(cdir, ".claude.json")
+                        configs[acct] = cfg_file
+            except Exception:
+                pass
+
+    # Filesystem scan fallback: any directory matching ~/.claude-*
+    try:
+        for entry in os.listdir(home):
+            if entry.startswith(".claude-") and not entry.endswith((".json", ".bak", ".tmp")):
+                full_dir = os.path.join(home, entry)
+                if os.path.isdir(full_dir):
+                    cfg_file = os.path.join(full_dir, ".claude.json")
+                    name = entry[len(".claude-"):]
+                    configs.setdefault(name, cfg_file)
+    except Exception:
+        pass
+
+    return configs
+
+def heal_account_links(home, configs):
+    master_claude = Path(home) / ".claude"
+    if not master_claude.exists():
+        return
+
+    # Items that should be linked into every account profile
+    shared_items = ["channels", "plugins", "skills", "projects", "todos"]
+    for item in shared_items:
+        src = master_claude / item
+        if not src.exists():
+            continue
+        for name, cfg_path in configs.items():
+            if name == "master":
+                continue
+            acct_dir = Path(os.path.dirname(cfg_path))
+            if not acct_dir.exists():
+                continue
+            dst = acct_dir / item
+            if not dst.exists() and not dst.is_symlink():
+                try:
+                    dst.symlink_to(src)
+                except Exception:
+                    pass
+
+def main():
+    home = os.path.expanduser("~")
+    configs = discover_configs()
+    heal_account_links(home, configs)
+
+    loaded = {k: load_json(v) for k, v in configs.items() if os.path.exists(v)}
+
+    # Keys that should be synchronized across all accounts
+    shared_keys = ["projects", "mcpServers", "skillUsage", "githubRepoPaths"]
+    merged_dicts = {}
+
+    for key in shared_keys:
+        merged = {}
+        for cfg in loaded.values():
+            val = cfg.get(key)
+            if isinstance(val, dict):
+                merged.update(val)
+        merged_dicts[key] = merged
+
+    for name, cfg in loaded.items():
+        if not cfg:
+            continue
+        modified = False
+        for key, val in merged_dicts.items():
+            if val and cfg.get(key) != val:
+                cfg[key] = val
+                modified = True
+        if modified and name in configs:
+            save_json(configs[name], cfg)
+
+if __name__ == "__main__":
+    main()

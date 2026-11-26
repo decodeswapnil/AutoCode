@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""
+claude-channels — Auto-discovers installed MCP channel plugins (e.g. Telegram)
+and outputs --channels=<spec> CLI flags so inbound notifications are never dropped.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+def main():
+    claude_dir = Path.home() / ".claude"
+    plugins_file = claude_dir / "plugins" / "installed_plugins.json"
+    if not plugins_file.exists():
+        return
+
+    channels = []
+    try:
+        with open(plugins_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for key, installs in data.get("plugins", {}).items():
+            is_ch = False
+            for inst in installs:
+                p_path = Path(inst.get("installPath", ""))
+                p_json = p_path / ".claude-plugin" / "plugin.json"
+                if p_json.exists():
+                    try:
+                        with open(p_json, "r", encoding="utf-8") as pf:
+                            pj = json.load(pf)
+                        if "channel" in pj.get("keywords", []) or "channel" in pj.get("description", "").lower():
+                            is_ch = True
+                    except Exception:
+                        pass
+            if not is_ch and "telegram" in key.lower():
+                is_ch = True
+            if is_ch:
+                spec = f"plugin:{key}"
+                if spec not in channels:
+                    channels.append(spec)
+    except Exception:
+        pass
+
+    for ch in channels:
+        print(f"--channels={ch}")
+
+if __name__ == "__main__":
+    main()

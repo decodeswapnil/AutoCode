@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Backward compatibility launcher: failover -> autocode
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$SCRIPT_DIR/autocode" "$@"

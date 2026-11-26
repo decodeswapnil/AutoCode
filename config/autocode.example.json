@@ -1,0 +1,12 @@
+{
+  "priority": [
+    "personal"
+  ],
+  "auto_compact": "auto",
+  "accounts": {
+    "personal": {
+      "config_dir": "",
+      "label": "Personal (Default ~/.claude)"
+    }
+  }
+}
