@@ -180,6 +180,22 @@ def resolve_config_dir(cfg_dir_str):
     expanded = cfg_dir_str.replace("$HOME", str(HOME)).replace("%USERPROFILE%", str(HOME))
     return str(Path(expanded).resolve())
 
+def build_account_env(cfg_dir_str, extra_env=None):
+    """Build subprocess environment, unsetting CLAUDE_CONFIG_DIR for the default ~/.claude profile."""
+    env = os.environ.copy()
+    cfg_dir = resolve_config_dir(cfg_dir_str)
+    try:
+        is_master = Path(cfg_dir).resolve() == MASTER_CLAUDE_DIR.resolve()
+    except Exception:
+        is_master = not cfg_dir_str
+    if cfg_dir and not is_master:
+        env["CLAUDE_CONFIG_DIR"] = cfg_dir
+    else:
+        env.pop("CLAUDE_CONFIG_DIR", None)
+    if extra_env:
+        env.update(extra_env)
+    return env
+
 # ── Account Usage Metrics & Dual-Horizon (5h & Weekly) Ordering ─────
 
 def load_account_metrics():
@@ -579,16 +595,23 @@ def sync_claude_state():
 
 # ── Account Status & Auth Verification ───────────────────────────────
 
+def format_login_expiry(iso_str):
+    """Format ISO-8601 loginExpiresAt timestamp into a short readable string and urgency flag."""
+    if not iso_str:
+        return "", False
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00")).astimezone()
+        remaining = dt.timestamp() - time.time()
+        if remaining <= 0:
+            return "expired", True
+        return dt.strftime("%b %d %H:%M"), remaining < 86400
+    except Exception:
+        return "", False
+
 def get_account_status(name):
     cfg = load_config()
     acct_info = cfg.get("accounts", {}).get(name, {})
-    cfg_dir = resolve_config_dir(acct_info.get("config_dir", ""))
-
-    env = os.environ.copy()
-    if cfg_dir:
-        env["CLAUDE_CONFIG_DIR"] = cfg_dir
-    else:
-        env.pop("CLAUDE_CONFIG_DIR", None)
+    env = build_account_env(acct_info.get("config_dir", ""))
 
     try:
         res = subprocess.run(
@@ -820,7 +843,6 @@ def cmd_login(name=None):
             return
 
     acct_info = cfg.get("accounts", {}).get(name, {})
-    cfg_dir = resolve_config_dir(acct_info.get("config_dir", ""))
     label = acct_info.get("label", name)
 
     print(f"\n{BOLD}╔══════════════════════════════════════════════════════════════╗{RESET}")
@@ -828,11 +850,7 @@ def cmd_login(name=None):
     print(f"{BOLD}╚══════════════════════════════════════════════════════════════╝{RESET}")
     print(f"  Account: {CYAN}{name}{RESET} {DIM}({label}){RESET}\n")
 
-    env = os.environ.copy()
-    if cfg_dir:
-        env["CLAUDE_CONFIG_DIR"] = cfg_dir
-    else:
-        env.pop("CLAUDE_CONFIG_DIR", None)
+    env = build_account_env(acct_info.get("config_dir", ""))
 
     subprocess.run([CLAUDE_BIN, "auth", "login"], env=env)
     sync_claude_state()
@@ -863,12 +881,7 @@ def cmd_logout(name=None):
             return
 
     acct_info = cfg.get("accounts", {}).get(name, {})
-    cfg_dir = resolve_config_dir(acct_info.get("config_dir", ""))
-    env = os.environ.copy()
-    if cfg_dir:
-        env["CLAUDE_CONFIG_DIR"] = cfg_dir
-    else:
-        env.pop("CLAUDE_CONFIG_DIR", None)
+    env = build_account_env(acct_info.get("config_dir", ""))
 
     subprocess.run([CLAUDE_BIN, "auth", "logout"], env=env)
     print(f"{GREEN}✓{RESET} Logged out from {name}")
@@ -963,7 +976,10 @@ def cmd_status():
             else:
                 d7_str = f"{GREEN}7d: 0% (100% left){RESET}"
 
-            print(f"  {GREEN}✓{RESET} {BOLD}{acct:<12}{RESET} {CYAN}{email:<28}{RESET} {BGREEN}{plan:<5}{RESET}  {h5_str}  |  {d7_str}")
+            exp_txt, exp_soon = format_login_expiry(status.get("loginExpiresAt"))
+            exp_str = f"  |  {YELLOW if exp_soon else DIM}auth exp {exp_txt}{RESET}" if exp_txt else ""
+
+            print(f"  {GREEN}✓{RESET} {BOLD}{acct:<12}{RESET} {CYAN}{email:<28}{RESET} {BGREEN}{plan:<5}{RESET}  {h5_str}  |  {d7_str}{exp_str}")
         else:
             print(f"  {RED}✗{RESET} {acct:<12} {DIM}{label:<24}{RESET}  {YELLOW}not logged in{RESET} {DIM}(autocode login {acct}){RESET}")
 
@@ -1130,14 +1146,13 @@ def run_failover_loop(claude_args):
             except Exception:
                 pass
 
-        env = os.environ.copy()
-        if cfg_dir:
-            env["CLAUDE_CONFIG_DIR"] = cfg_dir
-        else:
-            env.pop("CLAUDE_CONFIG_DIR", None)
-
-        env["CLAUDE_FAILOVER_FLAG_DIR"] = str(runtime_dir)
-        env["TELEGRAM_STATE_DIR"] = str(MASTER_CLAUDE_DIR / "channels" / "telegram")
+        env = build_account_env(
+            acct_info.get("config_dir", ""),
+            {
+                "CLAUDE_FAILOVER_FLAG_DIR": str(runtime_dir),
+                "TELEGRAM_STATE_DIR": str(MASTER_CLAUDE_DIR / "channels" / "telegram"),
+            }
+        )
 
         # Build command:
         # Iteration 0: Launch with user's original arguments
@@ -1304,6 +1319,17 @@ def run_failover_loop(claude_args):
                 print(f"{BRED}╚════════════════════════════════════════════════════════════════╝{RESET}\n")
                 user_quit = True
         else:
+            if proc and proc.returncode != 0 and not is_account_logged_in(current_account):
+                exhausted_in_session.add(current_account)
+                print(f"\n{YELLOW}⚡ Session expired / logged out on {BOLD}{current_account}{RESET}{YELLOW} (re-login with: autocode login {current_account}).{RESET}")
+                remaining_accounts, _ = get_ordered_accounts(all_candidates, exclude=exhausted_in_session)
+                if remaining_accounts:
+                    current_account = remaining_accounts[0]
+                    next_lbl = cfg.get("accounts", {}).get(current_account, {}).get("label", current_account)
+                    print(f"{BGREEN}→ Switching to {BOLD}{current_account}{RESET}{BGREEN} ({next_lbl})...{RESET}")
+                    time.sleep(1.0)
+                    iteration += 1
+                    continue
             user_quit = True
 
     print(f"{DIM}AutoCode session closed.{RESET}")
