@@ -21,6 +21,12 @@ from pathlib import Path
 from datetime import datetime
 from functools import cmp_to_key
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from autocode_common import sync_shared_skills  # noqa: E402
+
 # ── ANSI Color Support (Cross-platform) ──────────────────────────────
 IS_WINDOWS = os.name == "nt"
 
@@ -510,6 +516,7 @@ def sync_claude_state():
     2. Merges MCP servers, projects, skill usage, and repo paths across all .claude.json files.
     """
     cfg = load_config()
+    sync_shared_skills(MASTER_CLAUDE_DIR, HOME / ".codex", HOME / ".agents")
     configs = {}
 
     master_json = HOME / ".claude.json"

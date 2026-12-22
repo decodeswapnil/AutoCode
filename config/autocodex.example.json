@@ -1,0 +1,11 @@
+{
+  "priority": [
+    "personal"
+  ],
+  "accounts": {
+    "personal": {
+      "config_dir": "",
+      "label": "Personal (Default ~/.codex)"
+    }
+  }
+}

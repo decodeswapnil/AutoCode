@@ -6,6 +6,8 @@ desktop.ini
 # User Configurations & Secrets (NEVER commit personal accounts, emails, or tokens)
 .autocode.json
 autocode.json
+.autocodex.json
+autocodex.json
 .claude-failover.json
 claude-failover.json
 .claude.json

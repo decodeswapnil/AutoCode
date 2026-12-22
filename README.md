@@ -1,38 +1,38 @@
 # AutoCode
 
-Multi-account failover, quota routing, and shared-state launcher for [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
+Multi-account failover, quota routing, and shared-state launcher for **Claude Code** (`autocode`) and **OpenAI Codex CLI** (`autocodex`).
 
-AutoCode lets you pool multiple Claude Code subscriptions behind a single `autocode` command. When the active account hits a 5-hour or 7-day rate limit, AutoCode marks its cooldown window, switches to the next eligible account, keeps your projects, MCP servers, plugins, and conversation transcripts in sync, and resumes the session automatically with `-c`.
+AutoCode lets you pool multiple Claude Code and ChatGPT Codex subscriptions behind unified `autocode` and `autocodex` commands. When the active account hits a 5-hour or 7-day rate limit, it marks the cooldown timestamp, switches to the next healthy account, keeps your projects, MCP servers, skills, and transcripts synced, and resumes your work automatically in the same directory.
 
-Runs natively on macOS (`zsh`, `bash`, `fish`), Linux, and Windows 10/11 (PowerShell, Command Prompt, Windows Terminal, WSL, Git Bash) using Python 3 standard library only—no third-party packages required.
+Runs natively on macOS (`zsh`, `bash`, `fish`), Linux, and Windows 10/11 (PowerShell, Command Prompt, Windows Terminal, WSL, Git Bash) using Python 3 standard library only.
 
 ---
 
 ## How It Works
 
 ```text
-  autocode [claude args]
+  autocode / autocodex [cli args]
      │
-     ├─► sync_claude_state()   Links shared dirs & merges MCPs/projects across profiles
-     ├─► quota ranking         Picks highest-priority healthy account (protects <=25% 7d headroom)
+     ├─► state sync      Shares skills, MCP servers, CLAUDE.md/AGENTS.md & profiles
+     ├─► quota ranking   Picks highest-priority healthy account (protects <=25% 7d headroom)
      │
      ▼
-  claude [--autocompact auto] [--channels=...] [args]
+  claude / codex
      │
-     ├─► statusline.py writes live 5h/7d usage to ~/.claude-account-metrics.json
+     ├─► live watcher    Claude statusline hook / Codex app-server RPC (5h & 7d quotas)
      │
      ▼ Rate limit reached (5h >= 100% or 7d >= 100%)?
      ├─ No  ──► normal exit
-     └─ Yes ──► records reset timestamp -> picks next account -> resumes via `claude -c`
+     └─ Yes ──► saves reset timer -> switches account -> resumes thread in same folder
 ```
 
-### Key Capabilities
+### Core Features
 
-- **Dual-Horizon Quota Routing** — Tracks both 5-hour session usage and 7-day weekly limits via the included statusline hook. Accounts at or below 25% weekly headroom are protected behind healthier accounts, and exhausted accounts are skipped until their reset timestamp passes.
-- **Automatic Failover & Resumption** — Watches for rate-limit flags in real time, terminates the throttled session cleanly so transcripts flush to disk, switches `CLAUDE_CONFIG_DIR` to the next account, and resumes the interrupted task with `-c` and a continuation prompt.
-- **Unified State, Isolated Auth** — Keeps OAuth credentials completely separate per profile (`~/.claude-<name>`) while sharing conversation history, project memories, skills, plugins, channels, and `settings.json` via Unix symlinks or Windows NTFS directory junctions (`mklink /J`, no admin rights needed).
-- **MCP Channel Continuity** — Automatically discovers installed channel plugins (such as Telegram) and injects `--channels=...` on startup and across failovers so inbound channel events stay attached.
-- **Context Auto-Compaction** — Applies `--autocompact auto` (or a custom token threshold) by default to keep long-running multi-account sessions responsive.
+- **Claude Code + Codex CLI Together** — Run both tools in the same project directory while sharing skills (`~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`), MCP servers (synced from `~/.claude.json` into `~/.codex/config.toml`), and project instructions (`project_doc_fallback_filenames = ["CLAUDE.md", "CLAUDE.local.md"]`).
+- **Dual-Horizon Quota Routing** — Evaluates both 5-hour burst limits and 7-day weekly caps. Accounts at or below 25% weekly headroom are protected behind healthier accounts, and exhausted accounts are held out until their reset timestamp passes.
+- **Zero-Touch Failover & Resume** — Watches rate limits in real time, gracefully ends the throttled process so session state flushes cleanly, switches `CLAUDE_CONFIG_DIR` / `CODEX_HOME`, and resumes the interrupted conversation automatically (`claude -c` / `codex resume`).
+- **Isolated Auth, Unified History** — Each account keeps isolated credentials (`Keychain` / `auth.json`), while conversation history, sessions, skills, rules, and configs stay linked via Unix symlinks, Windows NTFS junctions (`mklink /J`), and shared Codex `sqlite_home`.
+- **MCP Channel Continuity** — For Claude Code, auto-discovers installed channel plugins (such as Telegram) and injects `--channels=...` across startup and failover runs.
 
 ---
 
@@ -40,7 +40,9 @@ Runs natively on macOS (`zsh`, `bash`, `fish`), Linux, and Windows 10/11 (PowerS
 
 ### Prerequisites
 
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude` available in `PATH`)
+- At least one of:
+  - [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`npm install -g @anthropic-ai/claude-code`)
+  - [OpenAI Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`)
 - Python 3.8+
 
 ### macOS & Linux
@@ -70,72 +72,70 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
 ## Usage
 
-### Launching Claude Code
+### Launching
 
-| Command | Behavior |
-| :--- | :--- |
-| `autocode` | Launch Claude Code on the best available account with failover active |
-| `autocode -c` | Continue the most recent conversation in the current directory |
-| `autocode -p "task"` | Run a single non-interactive prompt with failover protection |
-| `autocode [flags]` | Forward any standard Claude Code flags (e.g., `autocode --model opus`) |
+| Tool | Command | Behavior |
+| :--- | :--- | :--- |
+| Claude Code | `autocode` | Launch Claude Code on the best available account with failover |
+| Claude Code | `autocode -c` | Continue the latest conversation in this folder |
+| Claude Code | `autocode -p "task"` | Run a non-interactive prompt with failover |
+| Codex CLI | `autocodex` | Launch Codex CLI on the best available account with failover |
+| Codex CLI | `autocodex -c` / `autocodex resume` | Resume the latest Codex session in this folder |
+| Codex CLI | `autocodex exec "task"` | Run a non-interactive Codex task with failover |
 
-`failover` is also installed as an alias for backwards compatibility.
+`failover` (for `autocode`) and `codex-failover` (for `autocodex`) are also installed as aliases.
 
 ### Managing Accounts
 
-| Command | Behavior |
-| :--- | :--- |
-| `autocode add [name]` | Interactive wizard to create `~/.claude-<name>`, link shared state, generate a direct `<name>` shortcut, and log in |
-| `autocode login [name]` | Run OAuth login for an account |
-| `autocode logout [name]` | Log out of an account |
-| `autocode status` | Show all registered accounts, plans, 5h/7d usage, reset timers, and the live execution queue |
-| `autocode remove [name]` | Remove an account from the pool (with optional directory cleanup) |
-| `autocode sync` | Manually synchronize symlinks and `.claude.json` metadata across profiles |
-
-### Configuration
+Replace `autocode` with `autocodex` to manage ChatGPT Codex accounts:
 
 | Command | Behavior |
 | :--- | :--- |
-| `autocode config` | Print current priority order, auto-compact setting, and registered accounts |
-| `autocode config priority A B C` | Set preferred account order (e.g., `autocode config priority work backup personal`) |
-| `autocode config compact <mode>` | Set `--autocompact` mode: `auto`, `off`, or a token threshold (`150k`, `200k`, `400k`) |
+| `autocode add [name]` / `autocodex add [name]` | Interactive wizard to create an isolated profile (`~/.claude-<name>` or `~/.codex-<name>`), link shared state, generate direct shortcuts, and log in |
+| `autocode login [name]` / `autocodex login [name]` | Authenticate via browser OAuth (`autocodex login --device-auth` supported) |
+| `autocode logout [name]` / `autocodex logout [name]` | Log out of an account |
+| `autocode status` / `autocodex status` | Live dashboard of accounts, plans, 5h/7d usage, reset timers, and the execution queue |
+| `autocode remove [name]` / `autocodex remove [name]` | Remove an account from the failover pool |
+| `autocode sync` / `autocodex sync` | Sync account links, skills, MCP servers, and `CLAUDE.md`/`AGENTS.md` integration |
 
-Configuration is stored locally in `~/.autocode.json` (excluded from Git via `.gitignore`). See [`config/autocode.example.json`](config/autocode.example.json) for the starter schema.
+### Configuring Preferences
+
+```bash
+autocode config priority work backup personal
+autocode config compact auto    # auto | off | 150k | 200k | 400k
+
+autocodex config priority personal work backup
+```
+
+Configurations live locally in `~/.autocode.json` and `~/.autocodex.json` (both excluded from Git via `.gitignore`). See [`config/autocode.example.json`](config/autocode.example.json) and [`config/autocodex.example.json`](config/autocodex.example.json) for starter templates.
 
 ---
 
-## Adding a Second Account
+## Adding Multiple Codex Accounts
 
 ```bash
-autocode add backup
+autocodex add work
 ```
 
 This will:
-1. Create `~/.claude-backup` with its own isolated authentication directory.
-2. Link `projects/`, `history.jsonl`, `file-history/`, `skills/`, `plugins/`, `channels/`, `settings.json`, `todos/`, and statusline scripts back to `~/.claude`.
-3. Merge existing `projects`, `mcpServers`, `skillUsage`, and `githubRepoPaths` entries into `~/.claude-backup/.claude.json`.
-4. Create direct launcher wrappers (`backup`, `backup.cmd`, `backup.ps1`) in `~/.local/bin` and add `backup` to `~/.autocode.json`.
-5. Launch `claude auth login` for the new profile.
-
-### Remote Browser Login
-
-If you are authenticating an account on a headless machine or from another device:
-1. Copy the OAuth URL printed by `claude auth login` and complete login in a browser.
-2. Copy the final `http://localhost:<port>/callback?...` redirect URL from the browser address bar.
-3. Run `curl "http://localhost:<port>/callback?..."` on the machine running `autocode login`.
+1. Create `~/.codex-work` with its own isolated `auth.json`.
+2. Link `config.toml`, `sessions/`, `archived_sessions/`, `session_index.jsonl`, `skills/`, `rules/`, `plugins/`, `memories/`, `hooks.json`, `AGENTS.md`, and `RTK.md` back to `~/.codex`.
+3. Ensure `~/.codex/config.toml` points `sqlite_home` to `~/.codex` so every profile shares one thread/memory database without SQLite lock/WAL conflicts.
+4. Generate `codex-work` (`codex-work.cmd`, `codex-work.ps1`) in `~/.local/bin`.
+5. Launch `codex login` for that account.
 
 ---
 
 ## Shared vs. Isolated State
 
-| Resource | Scope | Notes |
-| :--- | :--- | :--- |
-| `projects/` | Shared | Conversation transcripts and project directories |
-| `history.jsonl` | Shared | Prompt/command history |
-| `skills/`, `plugins/`, `channels/` | Shared | Custom tools, slash commands, and MCP channel plugins |
-| `settings.json` | Shared | Theme, permissions, and statusline configuration |
-| `mcpServers` & repo metadata | Merged | Synced across each profile's `.claude.json` |
-| Auth credentials | Isolated | Stored separately per `CLAUDE_CONFIG_DIR` |
+| Resource | Claude Code (`~/.claude-*`) | Codex CLI (`~/.codex-*`) | Scope |
+| :--- | :--- | :--- | :--- |
+| Conversation history | `projects/`, `history.jsonl` | `sessions/`, `session_index.jsonl`, `sqlite_home` | Shared per tool |
+| Custom skills | `skills/` | `skills/` & `~/.agents/skills/` | Shared across both tools |
+| Project instructions | `CLAUDE.md` | `AGENTS.md` + `CLAUDE.md` fallback | Shared across both tools |
+| MCP servers | `.claude.json` (`mcpServers`) | `config.toml` (`[mcp_servers.*]`) | Mirrored from Claude to Codex |
+| Settings & hooks | `settings.json`, `RTK.md` | `config.toml`, `hooks.json`, `RTK.md` | Shared across accounts |
+| Auth tokens | Keychain / OAuth per `CLAUDE_CONFIG_DIR` | `auth.json` per `CODEX_HOME` | Isolated per account |
 
 ---
 
@@ -144,22 +144,25 @@ If you are authenticating an account on a headless machine or from another devic
 ```text
 AutoCode/
 ├── bin/
-│   ├── autocode.py             # Core routing, state sync, and failover engine
-│   ├── autocode                # macOS / Linux shell entrypoint
-│   ├── autocode.cmd            # Windows CMD entrypoint
-│   ├── autocode.ps1            # Windows PowerShell entrypoint
-│   ├── failover*               # Compatibility wrappers
-│   ├── claude-channels         # MCP channel plugin discovery helper
-│   └── sync-claude-state       # Standalone profile state synchronizer
+│   ├── autocode_common.py        # Shared cross-platform link, ranking & skill-sync helpers
+│   ├── autocode.py               # Claude Code failover, routing & state sync engine
+│   ├── autocodex.py              # Codex CLI failover, live RPC quota & cross-tool sync engine
+│   ├── autocode / autocodex      # macOS & Linux entrypoints (+ .cmd / .ps1 for Windows)
+│   ├── failover*                 # Compatibility wrappers for autocode
+│   ├── claude-channels           # MCP channel plugin discovery helper
+│   ├── sync-claude-state         # Claude state synchronizer
+│   ├── sync-codex-state          # Codex & cross-tool state synchronizer
+│   └── codex-accounts            # Codex status dashboard shortcut
 ├── statusline/
-│   ├── statusline.py           # Cross-platform statusline & quota tracker
-│   └── statusline.sh           # Shell wrapper with jq fallback
+│   ├── statusline.py             # Claude Code statusline & quota hook
+│   └── statusline.sh             # Shell wrapper
 ├── config/
-│   └── autocode.example.json   # Starter configuration template
-├── install.sh                  # macOS / Linux installer
-├── install.ps1                 # Windows PowerShell installer
-├── uninstall.sh                # Uninstaller for macOS / Linux
-├── LICENSE                     # MIT License
+│   ├── autocode.example.json     # Claude starter config template
+│   └── autocodex.example.json    # Codex starter config template
+├── install.sh                    # One-step installer for macOS & Linux
+├── install.ps1                   # One-step installer for Windows PowerShell
+├── uninstall.sh                  # Uninstaller for macOS & Linux
+├── LICENSE                       # MIT License
 └── README.md
 ```
 
@@ -173,7 +176,7 @@ On macOS / Linux:
 ./uninstall.sh
 ```
 
-This removes the installed scripts from `~/.local/bin` and optionally deletes `~/.autocode.json`, leaving your `~/.claude` transcripts and account directories intact.
+Removes installed binaries from `~/.local/bin` and optionally deletes `~/.autocode.json` and `~/.autocodex.json`, leaving `~/.claude` and `~/.codex` sessions intact.
 
 ---
 

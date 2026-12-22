@@ -1,23 +1,22 @@
-<#
+﻿<#
 .SYNOPSIS
-    AutoCode — One-Step Installer for Windows (PowerShell)
+    AutoCode & AutoCodex — One-Step Installer for Windows (PowerShell)
 .DESCRIPTION
     Installs multi-account auto-failover, context memory management,
-    and unified state synchronization for Claude Code on Windows 10/11.
+    and unified state synchronization for Claude Code and OpenAI Codex CLI on Windows 10/11.
 #>
 
 $ErrorActionPreference = "Stop"
 
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "          Installing AutoCode Engine (Windows)              " -ForegroundColor Cyan
+Write-Host "     Installing AutoCode & AutoCodex Suite (Windows)        " -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host ""
 
 # 1. Prerequisites check
 Write-Host "▶ Checking prerequisites..." -ForegroundColor Yellow
 
-# Check Python
 $PythonCmd = Get-Command python -ErrorAction SilentlyContinue
 if (-not $PythonCmd) {
     $PythonCmd = Get-Command python3 -ErrorAction SilentlyContinue
@@ -29,45 +28,52 @@ if (-not $PythonCmd) {
 }
 Write-Host "  ✓ Found Python: $($PythonCmd.Source)" -ForegroundColor Green
 
-# Check Claude CLI
 $ClaudeCmd = Get-Command claude -ErrorAction SilentlyContinue
 if (-not $ClaudeCmd) {
-    Write-Host "  ! Warning: 'claude' CLI not found in PATH." -ForegroundColor Yellow
-    Write-Host "    Ensure Claude Code is installed: npm install -g @anthropic-ai/claude-code" -ForegroundColor Yellow
+    Write-Host "  ! Warning: 'claude' CLI not found in PATH (npm install -g @anthropic-ai/claude-code)" -ForegroundColor Yellow
 } else {
     Write-Host "  ✓ Found Claude Code CLI" -ForegroundColor Green
+}
+
+$CodexCmd = Get-Command codex -ErrorAction SilentlyContinue
+if (-not $CodexCmd) {
+    Write-Host "  ! Warning: 'codex' CLI not found in PATH (npm install -g @openai/codex)" -ForegroundColor Yellow
+} else {
+    Write-Host "  ✓ Found Codex CLI" -ForegroundColor Green
 }
 
 # 2. Target Directories
 $UserHome = $env:USERPROFILE
 $InstallDir = Join-Path $UserHome ".local\bin"
 $ClaudeMasterDir = Join-Path $UserHome ".claude"
+$CodexMasterDir = Join-Path $UserHome ".codex"
 $ScriptDir = $PSScriptRoot
 
-if (-not (Test-Path $InstallDir)) {
-    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-}
-if (-not (Test-Path $ClaudeMasterDir)) {
-    New-Item -ItemType Directory -Path $ClaudeMasterDir -Force | Out-Null
-}
+New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 foreach ($sub in @("projects", "skills", "plugins", "channels")) {
-    $p = Join-Path $ClaudeMasterDir $sub
-    if (-not (Test-Path $p)) {
-        New-Item -ItemType Directory -Path $p -Force | Out-Null
-    }
+    New-Item -ItemType Directory -Path (Join-Path $ClaudeMasterDir $sub) -Force | Out-Null
+}
+foreach ($sub in @("skills", "sessions")) {
+    New-Item -ItemType Directory -Path (Join-Path $CodexMasterDir $sub) -Force | Out-Null
 }
 
 # 3. Copy Binaries
 Write-Host ""
 Write-Host "▶ Installing CLI tools to $InstallDir..." -ForegroundColor Yellow
-Copy-Item (Join-Path $ScriptDir "bin\autocode.py") (Join-Path $InstallDir "autocode.py") -Force
-Copy-Item (Join-Path $ScriptDir "bin\autocode.cmd") (Join-Path $InstallDir "autocode.cmd") -Force
-Copy-Item (Join-Path $ScriptDir "bin\autocode.ps1") (Join-Path $InstallDir "autocode.ps1") -Force
-Copy-Item (Join-Path $ScriptDir "bin\claude-channels") (Join-Path $InstallDir "claude-channels") -Force
-Copy-Item (Join-Path $ScriptDir "bin\failover.cmd") (Join-Path $InstallDir "failover.cmd") -Force
-Copy-Item (Join-Path $ScriptDir "bin\failover.ps1") (Join-Path $InstallDir "failover.ps1") -Force
-Copy-Item (Join-Path $ScriptDir "bin\sync-claude-state") (Join-Path $InstallDir "sync-claude-state") -Force
-Write-Host "  ✓ Installed autocode, failover, and sync-claude-state" -ForegroundColor Green
+foreach ($f in @(
+    "bin\autocode_common.py",
+    "bin\autocode.py", "bin\autocode.cmd", "bin\autocode.ps1",
+    "bin\autocodex.py", "bin\autocodex.cmd", "bin\autocodex.ps1",
+    "bin\claude-channels",
+    "bin\failover.cmd", "bin\failover.ps1",
+    "bin\sync-claude-state", "bin\sync-codex-state", "bin\codex-accounts"
+)) {
+    $src = Join-Path $ScriptDir $f
+    if (Test-Path $src) {
+        Copy-Item $src (Join-Path $InstallDir (Split-Path $f -Leaf)) -Force
+    }
+}
+Write-Host "  ✓ Installed autocode, autocodex, failover, and sync helpers" -ForegroundColor Green
 
 # 4. Statusline Installation
 Write-Host ""
@@ -76,7 +82,6 @@ $StatuslinePy = Join-Path $ClaudeMasterDir "statusline.py"
 Copy-Item (Join-Path $ScriptDir "statusline\statusline.py") $StatuslinePy -Force
 Write-Host "  ✓ Statusline installed to $StatuslinePy" -ForegroundColor Green
 
-# Configure statusLine in ~/.claude/settings.json
 $SettingsJson = Join-Path $ClaudeMasterDir "settings.json"
 if (Test-Path $SettingsJson) {
     try {
@@ -87,17 +92,24 @@ if (Test-Path $SettingsJson) {
     } catch {}
 }
 
-# 5. Default Configuration
+# 5. Default Configurations
 $ConfigFile = Join-Path $UserHome ".autocode.json"
 $LegacyConfigFile = Join-Path $UserHome ".claude-failover.json"
 if (-not (Test-Path $ConfigFile) -and -not (Test-Path $LegacyConfigFile)) {
     $TemplateConfig = Join-Path $ScriptDir "config\autocode.example.json"
-    if (Test-Path $TemplateConfig) {
-        Copy-Item $TemplateConfig $ConfigFile -Force
-    }
-    Write-Host "  ✓ Created default config at $ConfigFile" -ForegroundColor Green
+    if (Test-Path $TemplateConfig) { Copy-Item $TemplateConfig $ConfigFile -Force }
+    Write-Host "  ✓ Created default Claude config at $ConfigFile" -ForegroundColor Green
 } else {
-    Write-Host "  ✓ Existing configuration preserved." -ForegroundColor Green
+    Write-Host "  ✓ Existing AutoCode configuration preserved." -ForegroundColor Green
+}
+
+$CodexConfigFile = Join-Path $UserHome ".autocodex.json"
+if (-not (Test-Path $CodexConfigFile)) {
+    $CodexTemplate = Join-Path $ScriptDir "config\autocodex.example.json"
+    if (Test-Path $CodexTemplate) { Copy-Item $CodexTemplate $CodexConfigFile -Force }
+    Write-Host "  ✓ Created default Codex config at $CodexConfigFile" -ForegroundColor Green
+} else {
+    Write-Host "  ✓ Existing AutoCodex configuration preserved." -ForegroundColor Green
 }
 
 # 6. Add ~/.local/bin to User PATH
@@ -113,7 +125,7 @@ if ($UserPath -notlike "*$InstallDir*") {
     Write-Host "  ✓ $InstallDir is already in User PATH" -ForegroundColor Green
 }
 
-# 7. Add PowerShell alias to $PROFILE if present
+# 7. Add PowerShell aliases to $PROFILE if present
 try {
     $ProfilePath = $PROFILE.CurrentUserCurrentHost
     if (-not (Test-Path $ProfilePath)) {
@@ -129,12 +141,22 @@ function failover { & python "$InstallDir\autocode.py" @args }
 "@
         Write-Host "  ✓ Added 'autocode' and 'failover' to PowerShell profile" -ForegroundColor Green
     }
+    if ($ProfileContent -notlike "*function autocodex*") {
+        Add-Content -Path $ProfilePath -Value @"
+
+# AutoCodex Multi-Account Engine
+function autocodex { & python "$InstallDir\autocodex.py" @args }
+function codex-failover { & python "$InstallDir\autocodex.py" @args }
+"@
+        Write-Host "  ✓ Added 'autocodex' and 'codex-failover' to PowerShell profile" -ForegroundColor Green
+    }
 } catch {}
 
 # 8. Run initial metadata sync
 Write-Host ""
-Write-Host "▶ Running initial metadata sync..." -ForegroundColor Yellow
+Write-Host "▶ Running initial cross-tool metadata sync..." -ForegroundColor Yellow
 & python (Join-Path $InstallDir "autocode.py") sync
+& python (Join-Path $InstallDir "autocodex.py") sync --quiet
 
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Green
@@ -143,7 +165,7 @@ Write-Host "============================================================" -Foreg
 Write-Host ""
 Write-Host "GETTING STARTED:" -ForegroundColor Cyan
 Write-Host "  1. Open a new PowerShell or Command Prompt terminal"
-Write-Host "  2. Check status:       autocode status"
-Write-Host "  3. Add second account: autocode add <name>"
-Write-Host "  4. Launch Claude:      autocode"
+Write-Host "  2. Claude CLI:   autocode status   |  autocode"
+Write-Host "  3. Codex CLI:    autocodex status  |  autocodex"
+Write-Host "  4. Add account:  autocode add <name>  or  autocodex add <name>"
 Write-Host ""

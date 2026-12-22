@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Sync Codex profiles and shared state with Claude Code
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$SCRIPT_DIR/autocodex" sync "$@"
