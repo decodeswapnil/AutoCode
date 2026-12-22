@@ -1,2 +1,2 @@
-﻿# AutoCodex — Windows PowerShell launcher
+# AutoCodex — Windows PowerShell launcher
 & python "$PSScriptRoot\autocodex.py" @args

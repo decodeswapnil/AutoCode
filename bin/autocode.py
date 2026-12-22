@@ -25,7 +25,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from autocode_common import sync_shared_skills  # noqa: E402
+from autocode_common import (  # noqa: E402
+    sync_shared_skills,
+    extract_codex_handoff_context,
+    print_unified_history,
+)
 
 # ── ANSI Color Support (Cross-platform) ──────────────────────────────
 IS_WINDOWS = os.name == "nt"
@@ -1065,6 +1069,8 @@ def cmd_help():
   {CYAN}autocode remove [name]{RESET}                 Remove an account from failover pool
   {CYAN}autocode status{RESET}                        Show live dashboard of all accounts, 5h & weekly quotas
   {CYAN}autocode sync{RESET}                          Force metadata synchronization
+  {CYAN}autocode history [--all]{RESET}               View unified Claude Code + Codex CLI chat history
+  {CYAN}autocode from-codex [id] [flags]{RESET}       Continue latest Codex CLI session in Claude Code
 
 {BOLD}SETTINGS & REORDERING{RESET}
   {CYAN}autocode config{RESET}                        View priority order and compact threshold
@@ -1372,6 +1378,19 @@ def main():
     elif first == "sync":
         sync_claude_state()
         print(f"{GREEN}✓{RESET} Multi-account state, MCPs, and links verified and synchronized.")
+    elif first == "history":
+        show_all = "--all" in args[1:]
+        print_unified_history(MASTER_CLAUDE_DIR, HOME / ".codex", os.getcwd(), show_all=show_all)
+    elif first == "from-codex":
+        rest = args[1:]
+        sid = rest[0] if rest and not rest[0].startswith("-") else None
+        extra_flags = rest[1:] if sid else rest
+        sinfo, prompt_or_err = extract_codex_handoff_context(HOME / ".codex", os.getcwd(), session_id=sid)
+        if not sinfo:
+            print(f"{RED}✗ {prompt_or_err}{RESET}")
+            sys.exit(1)
+        print(f"{BGREEN}→ Handing off Codex session {sinfo['id'][:8]} ('{sinfo['title'][:50]}') to Claude Code...{RESET}")
+        sys.exit(run_failover_loop(extra_flags + [prompt_or_err]))
     else:
         sys.exit(run_failover_loop(args))
 

@@ -5,6 +5,8 @@ Shared cross-platform utilities for AutoCode (Claude Code) and AutoCodex (Codex 
 
 import os
 import json
+import re
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -325,3 +327,338 @@ def sync_shared_skills(claude_dir: Path, codex_dir: Path, agents_dir: Path):
                 continue
             if not dst.exists() and not dst.is_symlink():
                 cross_platform_link(src_path, dst)
+
+
+# ── Cross-Tool Chat History & Handoff (Claude Code <-> Codex CLI) ────
+
+def _read_jsonl_lines(path: Path):
+    """Read lines from .jsonl or .jsonl.zst safely without modifying files."""
+    if not path.exists():
+        return []
+    if path.suffix == ".zst":
+        try:
+            from compression import zstd  # Python 3.14+
+            raw = zstd.decompress(path.read_bytes()).decode("utf-8", errors="replace")
+            return raw.splitlines()
+        except Exception:
+            pass
+        try:
+            res = subprocess.run(["zstd", "-dc", str(path)], capture_output=True, text=True, timeout=15)
+            if res.returncode == 0:
+                return res.stdout.splitlines()
+        except Exception:
+            return []
+        return []
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception:
+        return []
+
+
+def _encode_claude_project_name(cwd_str: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd_str)
+
+
+def _find_claude_project_dirs(claude_dir: Path, cwd_str: str = None) -> list:
+    projects_root = claude_dir / "projects"
+    if not projects_root.exists():
+        return []
+    if not cwd_str:
+        return [d for d in projects_root.iterdir() if d.is_dir()]
+
+    candidates = []
+    seen = set()
+    for raw_c in (cwd_str, str(Path(cwd_str).resolve())):
+        enc = _encode_claude_project_name(raw_c)
+        d = projects_root / enc
+        if d.exists() and d.is_dir() and str(d) not in seen:
+            candidates.append(d)
+            seen.add(str(d))
+    return candidates
+
+
+def _clean_claude_text(text: str) -> str:
+    t = text.strip()
+    if not t:
+        return ""
+    skip_markers = (
+        "<command-name>",
+        "<local-command-stdout>",
+        "<local-command-caveat>",
+        "<task-notification>",
+        "Login reached its time limit",
+        "Not logged in · Please run /login",
+    )
+    if any(m in t for m in skip_markers):
+        return ""
+    return t
+
+
+def _extract_claude_turns(path: Path) -> tuple:
+    """Return (cwd, [(role, text), ...]) from a Claude Code session .jsonl file."""
+    turns = []
+    detected_cwd = ""
+    for line in _read_jsonl_lines(path):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if not detected_cwd and isinstance(obj.get("cwd"), str):
+            detected_cwd = obj["cwd"]
+        rtype = obj.get("type")
+        if rtype not in ("user", "assistant"):
+            continue
+        msg = obj.get("message") or {}
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        text = ""
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+            text = "\n".join(p for p in parts if p)
+        cleaned = _clean_claude_text(text)
+        if cleaned:
+            turns.append((rtype, cleaned))
+    return detected_cwd, turns
+
+
+def _clean_codex_text(text: str) -> str:
+    t = text.strip()
+    if not t:
+        return ""
+    skip_prefixes = (
+        "<environment_context>",
+        "<user_instructions>",
+        "<permissions instructions>",
+        "# AGENTS.md instructions",
+        "<TURN_ABORTED>",
+    )
+    if any(t.startswith(p) for p in skip_prefixes):
+        return ""
+    return t
+
+
+def _extract_codex_turns(path: Path) -> list:
+    """Return [(role, text), ...] from a Codex rollout .jsonl or .jsonl.zst file."""
+    turns = []
+    for line in _read_jsonl_lines(path):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        otype = obj.get("type")
+        if otype == "response_item":
+            pl = obj.get("payload") or {}
+            if pl.get("type") == "message" and pl.get("role") in ("user", "assistant"):
+                parts = []
+                for c in (pl.get("content") or []):
+                    if isinstance(c, dict) and c.get("type") in ("input_text", "output_text", "text"):
+                        parts.append(c.get("text", ""))
+                cleaned = _clean_codex_text("\n".join(p for p in parts if p))
+                if cleaned:
+                    turns.append((pl["role"], cleaned))
+        elif otype == "event_msg":
+            pl = obj.get("payload") or {}
+            et = pl.get("type")
+            if et in ("user_message", "agent_message"):
+                role = "user" if et == "user_message" else "assistant"
+                cleaned = _clean_codex_text(str(pl.get("message") or ""))
+                if cleaned and (not turns or turns[-1] != (role, cleaned)):
+                    turns.append((role, cleaned))
+    return turns
+
+
+def list_claude_sessions(claude_dir: Path, cwd_filter: str = None, limit: int = 15) -> list:
+    """List recent Claude Code sessions, optionally scoped to cwd_filter."""
+    dirs = _find_claude_project_dirs(claude_dir, cwd_filter)
+    files = []
+    for d in dirs:
+        try:
+            for f in d.iterdir():
+                if f.is_file() and f.suffix == ".jsonl" and not f.name.startswith("agent-"):
+                    files.append(f)
+        except Exception:
+            pass
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+
+    sessions = []
+    for f in files[: max(limit * 2, 20)]:
+        cwd_val, turns = _extract_claude_turns(f)
+        if not turns:
+            continue
+        title = next((txt for role, txt in turns if role == "user"), turns[0][1])
+        title = re.sub(r"\s+", " ", title)[:80]
+        sessions.append({
+            "tool": "claude",
+            "id": f.stem,
+            "cwd": cwd_val or str(cwd_filter or ""),
+            "title": title,
+            "mtime": f.stat().st_mtime,
+            "path": f,
+            "turns": len(turns),
+        })
+        if len(sessions) >= limit:
+            break
+    return sessions
+
+
+def list_codex_sessions(codex_dir: Path, cwd_filter: str = None, limit: int = 15) -> list:
+    """List recent Codex CLI sessions from state_5.sqlite (non-destructive read-only)."""
+    db_path = codex_dir / "state_5.sqlite"
+    if not db_path.exists():
+        return []
+    cwds = []
+    if cwd_filter:
+        cwds.append(cwd_filter)
+        try:
+            res = str(Path(cwd_filter).resolve())
+            if res not in cwds:
+                cwds.append(res)
+        except Exception:
+            pass
+
+    sessions = []
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        cur = conn.cursor()
+        if cwds:
+            placeholders = ",".join("?" for _ in cwds)
+            cur.execute(
+                f"SELECT id, rollout_path, cwd, title, updated_at FROM threads "
+                f"WHERE archived = 0 AND cwd IN ({placeholders}) "
+                f"ORDER BY updated_at_ms DESC, updated_at DESC LIMIT ?",
+                (*cwds, limit),
+            )
+        else:
+            cur.execute(
+                "SELECT id, rollout_path, cwd, title, updated_at FROM threads "
+                "WHERE archived = 0 ORDER BY updated_at_ms DESC, updated_at DESC LIMIT ?",
+                (limit,),
+            )
+        for tid, rpath, r_cwd, title, updated_at in cur.fetchall():
+            clean_title = re.sub(r"\s+", " ", str(title or tid))[:80]
+            sessions.append({
+                "tool": "codex",
+                "id": str(tid),
+                "cwd": str(r_cwd or ""),
+                "title": clean_title,
+                "mtime": float(updated_at or 0),
+                "path": Path(rpath) if rpath else Path(),
+            })
+        conn.close()
+    except Exception:
+        pass
+    return sessions
+
+
+def _format_handoff_prompt(source_tool: str, target_tool: str, session_info: dict, turns: list, max_turns: int = 12, max_chars: int = 7000) -> str:
+    recent = turns[-max_turns:] if len(turns) > max_turns else turns
+    lines = [
+        f"You are continuing work from a recent {source_tool} session in this workspace.",
+        f"Workspace: {session_info.get('cwd') or os.getcwd()}",
+        f"Source Session ID: {session_info.get('id')}",
+        f"Transcript Path (read-only if you need full details): {session_info.get('path')}",
+        "",
+        f"Recent {source_tool} conversation turns:",
+    ]
+    budget = max_chars
+    body_blocks = []
+    for role, text in reversed(recent):
+        speaker = "USER" if role == "user" else source_tool.upper()
+        snippet = text if len(text) <= 1200 else (text[:1197] + "...")
+        block = f"[{speaker}]: {snippet}"
+        if len(block) > budget and body_blocks:
+            break
+        body_blocks.append(block)
+        budget -= len(block) + 2
+
+    lines.extend(reversed(body_blocks))
+    lines.extend([
+        "",
+        f"Please acknowledge the context briefly and ask what I'd like to do next (or continue the pending task if clear).",
+    ])
+    return "\n".join(lines)
+
+
+def extract_claude_handoff_context(claude_dir: Path, cwd_str: str, session_id: str = None) -> tuple:
+    """Return (session_info, prompt_text) from Claude Code for Codex handoff, or (None, error_msg)."""
+    sessions = list_claude_sessions(claude_dir, cwd_filter=cwd_str, limit=20)
+    if not sessions:
+        sessions = list_claude_sessions(claude_dir, cwd_filter=None, limit=20)
+    if not sessions:
+        return None, "No Claude Code sessions found."
+
+    chosen = sessions[0]
+    if session_id:
+        matches = [s for s in sessions if s["id"].startswith(session_id)]
+        if not matches:
+            all_s = list_claude_sessions(claude_dir, cwd_filter=None, limit=50)
+            matches = [s for s in all_s if s["id"].startswith(session_id)]
+        if not matches:
+            return None, f"Claude session '{session_id}' not found."
+        chosen = matches[0]
+
+    _, turns = _extract_claude_turns(chosen["path"])
+    if not turns:
+        return None, f"Claude session {chosen['id']} has no readable dialogue turns."
+    return chosen, _format_handoff_prompt("Claude Code", "Codex CLI", chosen, turns)
+
+
+def extract_codex_handoff_context(codex_dir: Path, cwd_str: str, session_id: str = None) -> tuple:
+    """Return (session_info, prompt_text) from Codex CLI for Claude handoff, or (None, error_msg)."""
+    sessions = list_codex_sessions(codex_dir, cwd_filter=cwd_str, limit=20)
+    if not sessions:
+        sessions = list_codex_sessions(codex_dir, cwd_filter=None, limit=20)
+    if not sessions:
+        return None, "No Codex CLI sessions found."
+
+    chosen = sessions[0]
+    if session_id:
+        matches = [s for s in sessions if s["id"].startswith(session_id)]
+        if not matches:
+            all_s = list_codex_sessions(codex_dir, cwd_filter=None, limit=50)
+            matches = [s for s in all_s if s["id"].startswith(session_id)]
+        if not matches:
+            return None, f"Codex session '{session_id}' not found."
+        chosen = matches[0]
+
+    turns = _extract_codex_turns(chosen["path"])
+    if not turns:
+        return None, f"Codex session {chosen['id']} has no readable dialogue turns."
+    return chosen, _format_handoff_prompt("Codex CLI", "Claude Code", chosen, turns)
+
+
+def print_unified_history(claude_dir: Path, codex_dir: Path, cwd_str: str, show_all: bool = False, limit: int = 15):
+    """Display combined recent chats from both Claude Code and Codex CLI."""
+    cwd_arg = None if show_all else cwd_str
+    c_sessions = list_claude_sessions(claude_dir, cwd_filter=cwd_arg, limit=limit)
+    x_sessions = list_codex_sessions(codex_dir, cwd_filter=cwd_arg, limit=limit)
+    combined = sorted(c_sessions + x_sessions, key=lambda s: s.get("mtime", 0), reverse=True)[:limit]
+
+    scope = "All Workspaces" if show_all else Path(cwd_str).name or cwd_str
+    print(f"\n{BOLD}╔═════════════════════════════════════════════════════════════════════════════════════════════════╗{RESET}")
+    print(f"{BOLD}║                   Unified Chat History (Claude Code + Codex CLI) — {scope:<28} ║{RESET}")
+    print(f"{BOLD}╚═════════════════════════════════════════════════════════════════════════════════════════════════╝{RESET}\n")
+
+    if not combined:
+        print(f"  {DIM}No sessions found for {cwd_str}. Try `history --all` to see all folders.{RESET}\n")
+        return
+
+    for s in combined:
+        badge = f"{CYAN}[Claude]{RESET}" if s["tool"] == "claude" else f"{BGREEN}[Codex] {RESET}"
+        ts_dt = datetime.fromtimestamp(s["mtime"])
+        ts_str = ts_dt.strftime("%b %d %H:%M")
+        sid_short = s["id"][:8]
+        loc = f" {DIM}({Path(s['cwd']).name}){RESET}" if show_all and s.get("cwd") else ""
+        print(f"  {badge} {DIM}{ts_str}{RESET}  {BOLD}{sid_short}{RESET}  {s['title']}{loc}")
+
+    print(f"\n{BOLD}Cross-Tool Handoff Commands:{RESET}")
+    print(f"  {CYAN}autocodex from-claude [id]{RESET}   Continue latest Claude chat inside Codex CLI")
+    print(f"  {CYAN}autocode from-codex [id]{RESET}     Continue latest Codex chat inside Claude Code")
+    print()

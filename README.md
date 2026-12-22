@@ -97,6 +97,8 @@ Replace `autocode` with `autocodex` to manage ChatGPT Codex accounts:
 | `autocode status` / `autocodex status` | Live dashboard of accounts, plans, 5h/7d usage, reset timers, and the execution queue |
 | `autocode remove [name]` / `autocodex remove [name]` | Remove an account from the failover pool |
 | `autocode sync` / `autocodex sync` | Sync account links, skills, MCP servers, and `CLAUDE.md`/`AGENTS.md` integration |
+| `autocode history [--all]` / `autocodex history [--all]` | View combined Claude Code & Codex CLI chat history for the current folder |
+| `autocodex from-claude [id]` / `autocode from-codex [id]` | Continue a Claude session in Codex (or a Codex session in Claude) in the same folder |
 
 ### Configuring Preferences
 

@@ -41,6 +41,8 @@ from autocode_common import (  # noqa: E402
     compare_accounts_for_ranking,
     explain_selection_reason,
     sync_shared_skills,
+    extract_claude_handoff_context,
+    print_unified_history,
 )
 
 try:
@@ -960,6 +962,8 @@ def cmd_help():
   {CYAN}autocodex remove [name]{RESET}                Remove an account from the failover pool
   {CYAN}autocodex status{RESET}                       Live dashboard of accounts, plans, 5h & 7d quotas
   {CYAN}autocodex sync{RESET}                         Sync Codex profiles + share skills, MCPs & CLAUDE.md with Claude
+  {CYAN}autocodex history [--all]{RESET}              View unified Claude Code + Codex CLI chat history
+  {CYAN}autocodex from-claude [id] [flags]{RESET}     Continue latest Claude Code session in Codex CLI
 
 {BOLD}SETTINGS{RESET}
   {CYAN}autocodex config{RESET}                       View priority order and registered accounts
@@ -1280,6 +1284,19 @@ def main():
         sync_codex_state(refresh_identities=not quiet)
         if not quiet:
             print(f"{GREEN}✓{RESET} Codex & Claude Code shared skills, MCPs, instructions, and profile links synchronized.")
+    elif first == "history":
+        show_all = "--all" in args[1:]
+        print_unified_history(MASTER_CLAUDE_DIR, MASTER_CODEX_DIR, os.getcwd(), show_all=show_all)
+    elif first == "from-claude":
+        rest = args[1:]
+        sid = rest[0] if rest and not rest[0].startswith("-") else None
+        extra_flags = rest[1:] if sid else rest
+        sinfo, prompt_or_err = extract_claude_handoff_context(MASTER_CLAUDE_DIR, os.getcwd(), session_id=sid)
+        if not sinfo:
+            print(f"{RED}✗ {prompt_or_err}{RESET}")
+            sys.exit(1)
+        print(f"{BGREEN}→ Handing off Claude session {sinfo['id'][:8]} ('{sinfo['title'][:50]}') to Codex CLI...{RESET}")
+        sys.exit(run_failover_loop(extra_flags + [prompt_or_err]))
     else:
         sys.exit(run_failover_loop(args))
 

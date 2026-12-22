@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     AutoCode & AutoCodex — One-Step Installer for Windows (PowerShell)
 .DESCRIPTION
